@@ -210,27 +210,84 @@ class AntigravityService {
         if (streamed.statusCode >= 200 && streamed.statusCode < 300) {
           final parsed = jsonDecode(body) as Map<String, dynamic>;
           final jobId = (parsed['jobId'] as String?) ?? 'job';
-          yield GenerationStepUpdate(
-            stage: 'Queued on Antigravity',
-            detail: 'HyperFrames render job #$jobId accepted.',
-            progress: 0.5,
-            usedRemoteServer: true,
-          );
-          await Future<void>.delayed(const Duration(milliseconds: 650));
-          yield GenerationStepUpdate(
-            stage: 'Composing scenes',
-            detail: 'Building ${project.aspectRatio} · ${project.durationSec}s timeline…',
-            progress: 0.78,
-            usedRemoteServer: true,
-          );
-          await Future<void>.delayed(const Duration(milliseconds: 650));
-          yield GenerationStepUpdate(
-            stage: 'Complete',
-            detail: 'Job #$jobId ready on Antigravity host.',
+
+          for (var attempt = 0; attempt < 180; attempt++) {
+            final statusResp = await http
+                .get(
+                  Uri.parse('$baseUrl/api/jobs/$jobId'),
+                  headers: _headers(config),
+                )
+                .timeout(const Duration(seconds: 6));
+
+            if (statusResp.statusCode == 200) {
+              final job = jsonDecode(statusResp.body) as Map<String, dynamic>;
+              final status = job['status'] as String? ?? 'processing';
+              final stage = job['stage'] as String? ?? 'Rendering…';
+              final detail = job['detail'] as String? ?? 'Processing on host…';
+              final progress = (job['progress'] as num?)?.toDouble() ?? 0.5;
+
+              if (status == 'failed') {
+                yield GenerationStepUpdate(
+                  stage: stage,
+                  detail: detail,
+                  progress: 1.0,
+                  isComplete: true,
+                  hasError: true,
+                  usedRemoteServer: true,
+                );
+                return;
+              }
+
+              if (status == 'completed') {
+                yield GenerationStepUpdate(
+                  stage: 'Downloading rendered video',
+                  detail: 'Fetching output.mp4 to your phone…',
+                  progress: 0.94,
+                  usedRemoteServer: true,
+                );
+
+                final videoResp = await http
+                    .get(
+                      Uri.parse('$baseUrl/api/jobs/$jobId/output.mp4'),
+                      headers: _headers(config),
+                    )
+                    .timeout(const Duration(seconds: 60));
+
+                if (videoResp.statusCode == 200) {
+                  final localFile = File(
+                    '${Directory.systemTemp.path}/frameflow_$jobId.mp4',
+                  );
+                  await localFile.writeAsBytes(videoResp.bodyBytes);
+                  yield GenerationStepUpdate(
+                    stage: 'Video ready!',
+                    detail: 'Rendered on Antigravity & downloaded to phone.',
+                    progress: 1.0,
+                    isComplete: true,
+                    usedRemoteServer: true,
+                    outputHint: (job['outputPath'] as String?) ?? 'output/$jobId.mp4',
+                    localVideoPath: localFile.path,
+                  );
+                  return;
+                }
+              } else {
+                yield GenerationStepUpdate(
+                  stage: stage,
+                  detail: detail,
+                  progress: progress.clamp(0.15, 0.92),
+                  usedRemoteServer: true,
+                );
+              }
+            }
+            await Future<void>.delayed(const Duration(seconds: 1));
+          }
+
+          yield const GenerationStepUpdate(
+            stage: 'Render timed out',
+            detail: 'Host is still processing. Check ~/antigravity-jobs/ on PC.',
             progress: 1.0,
             isComplete: true,
+            hasError: true,
             usedRemoteServer: true,
-            outputHint: (parsed['outputPath'] as String?) ?? 'output/$jobId.mp4',
           );
           return;
         }

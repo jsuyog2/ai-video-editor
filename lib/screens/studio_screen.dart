@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:video_player/video_player.dart';
 
 import '../models/studio_models.dart';
 import '../services/antigravity_service.dart';
@@ -1132,7 +1133,7 @@ class _StudioScreenState extends State<StudioScreen> {
   }
 }
 
-class _GenerationProgressSheet extends StatelessWidget {
+class _GenerationProgressSheet extends StatefulWidget {
   const _GenerationProgressSheet({
     required this.stream,
     required this.accentColor,
@@ -1142,6 +1143,65 @@ class _GenerationProgressSheet extends StatelessWidget {
   final Stream<GenerationStepUpdate> stream;
   final Color accentColor;
   final VoidCallback onDone;
+
+  @override
+  State<_GenerationProgressSheet> createState() =>
+      _GenerationProgressSheetState();
+}
+
+class _GenerationProgressSheetState extends State<_GenerationProgressSheet> {
+  VideoPlayerController? _controller;
+  String? _loadedPath;
+  bool _saving = false;
+  String? _savedNote;
+
+  @override
+  void dispose() {
+    _controller?.dispose();
+    super.dispose();
+  }
+
+  Future<void> _initPreview(String path) async {
+    if (_loadedPath == path) return;
+    _loadedPath = path;
+    try {
+      final ctrl = VideoPlayerController.file(File(path));
+      await ctrl.initialize();
+      await ctrl.setLooping(true);
+      await ctrl.play();
+      if (!mounted) {
+        await ctrl.dispose();
+        return;
+      }
+      setState(() => _controller = ctrl);
+    } catch (_) {
+      // Ignore if device codec cannot preview inline; Save MP4 still works.
+    }
+  }
+
+  Future<void> _saveToPhone(String path) async {
+    if (_saving) return;
+    setState(() => _saving = true);
+    try {
+      final bytes = await File(path).readAsBytes();
+      final outPath = await FilePicker.saveFile(
+        dialogTitle: 'Save Rendered Video',
+        fileName: 'frameflow_${DateTime.now().millisecondsSinceEpoch}.mp4',
+        bytes: bytes,
+      );
+      if (mounted) {
+        setState(() {
+          _savedNote = outPath != null ? 'Saved to phone!' : null;
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _savedNote = 'Save failed: $e');
+      }
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -1159,7 +1219,7 @@ class _GenerationProgressSheet extends StatelessWidget {
         border: const Border(top: BorderSide(color: AppColors.glassBorderStrong)),
       ),
       child: StreamBuilder<GenerationStepUpdate>(
-        stream: stream,
+        stream: widget.stream,
         builder: (context, snapshot) {
           final update = snapshot.data ??
               const GenerationStepUpdate(
@@ -1168,63 +1228,138 @@ class _GenerationProgressSheet extends StatelessWidget {
                 progress: 0.08,
               );
 
-          return Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Icon(
-                    update.isComplete
-                        ? Icons.check_circle_rounded
-                        : Icons.auto_awesome_rounded,
-                    color: update.isComplete ? AppColors.emerald : accentColor,
-                    size: 24,
+          if (update.localVideoPath != null &&
+              _loadedPath != update.localVideoPath) {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              _initPreview(update.localVideoPath!);
+            });
+          }
+
+          final statusColor = update.hasError
+              ? AppColors.coral
+              : (update.isComplete ? AppColors.emerald : widget.accentColor);
+
+          return SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Icon(
+                      update.hasError
+                          ? Icons.error_outline_rounded
+                          : (update.isComplete
+                              ? Icons.check_circle_rounded
+                              : Icons.auto_awesome_rounded),
+                      color: statusColor,
+                      size: 24,
+                    ),
+                    const SizedBox(width: AppSpacing.x1),
+                    Expanded(
+                      child: Text(update.stage, style: AppTypography.headlineLarge),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: AppSpacing.x1),
+                Text(update.detail, style: AppTypography.bodyLarge),
+                const SizedBox(height: AppSpacing.x2),
+                ClipRRect(
+                  borderRadius: AppRadii.pill,
+                  child: LinearProgressIndicator(
+                    value: update.progress,
+                    minHeight: 8,
+                    backgroundColor: Colors.white12,
+                    color: statusColor,
                   ),
-                  const SizedBox(width: AppSpacing.x1),
-                  Expanded(
-                    child: Text(update.stage, style: AppTypography.headlineLarge),
+                ),
+                if (_controller != null && _controller!.value.isInitialized) ...[
+                  const SizedBox(height: AppSpacing.x2),
+                  ClipRRect(
+                    borderRadius: AppRadii.r16,
+                    child: SizedBox(
+                      height: 220,
+                      width: double.infinity,
+                      child: FittedBox(
+                        fit: BoxFit.contain,
+                        child: SizedBox(
+                          width: _controller!.value.size.width,
+                          height: _controller!.value.size.height,
+                          child: VideoPlayer(_controller!),
+                        ),
+                      ),
+                    ),
                   ),
                 ],
-              ),
-              const SizedBox(height: AppSpacing.x1),
-              Text(update.detail, style: AppTypography.bodyLarge),
-              const SizedBox(height: AppSpacing.x2),
-              ClipRRect(
-                borderRadius: AppRadii.pill,
-                child: LinearProgressIndicator(
-                  value: update.progress,
-                  minHeight: 8,
-                  backgroundColor: Colors.white12,
-                  color: update.isComplete ? AppColors.emerald : accentColor,
-                ),
-              ),
-              if (update.outputHint != null) ...[
-                const SizedBox(height: AppSpacing.x2),
-                Text(
-                  update.outputHint!,
-                  style: AppTypography.labelSmall.copyWith(
-                    color: AppColors.textSecondary,
+                if (_savedNote != null) ...[
+                  const SizedBox(height: AppSpacing.x1),
+                  Text(
+                    _savedNote!,
+                    style: AppTypography.labelLarge.copyWith(
+                      color: AppColors.emerald,
+                    ),
                   ),
+                ] else if (update.outputHint != null) ...[
+                  const SizedBox(height: AppSpacing.x2),
+                  Text(
+                    update.outputHint!,
+                    style: AppTypography.labelSmall.copyWith(
+                      color: AppColors.textSecondary,
+                    ),
+                  ),
+                ],
+                const SizedBox(height: AppSpacing.x3),
+                Row(
+                  children: [
+                    if (update.localVideoPath != null) ...[
+                      Expanded(
+                        child: SizedBox(
+                          height: 48,
+                          child: FilledButton.icon(
+                            onPressed: _saving
+                                ? null
+                                : () => _saveToPhone(update.localVideoPath!),
+                            style: FilledButton.styleFrom(
+                              backgroundColor: AppColors.cyan,
+                              foregroundColor: Colors.black,
+                              shape: const RoundedRectangleBorder(
+                                borderRadius: AppRadii.pill,
+                              ),
+                            ),
+                            icon: const Icon(Icons.download_rounded, size: 18),
+                            label: Text(
+                              _saving ? 'Saving…' : 'Save MP4',
+                              style: AppTypography.titleMedium.copyWith(
+                                color: Colors.black,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: AppSpacing.x1),
+                    ],
+                    Expanded(
+                      child: SizedBox(
+                        height: 48,
+                        child: FilledButton(
+                          onPressed: update.isComplete ? widget.onDone : null,
+                          style: FilledButton.styleFrom(
+                            backgroundColor: AppColors.violet,
+                            shape: const RoundedRectangleBorder(
+                              borderRadius: AppRadii.pill,
+                            ),
+                          ),
+                          child: Text(
+                            update.isComplete ? 'Done' : 'Processing…',
+                            style: AppTypography.titleMedium,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ],
-              const SizedBox(height: AppSpacing.x3),
-              SizedBox(
-                width: double.infinity,
-                height: 48,
-                child: FilledButton(
-                  onPressed: update.isComplete ? onDone : null,
-                  style: FilledButton.styleFrom(
-                    backgroundColor: AppColors.violet,
-                    shape: const RoundedRectangleBorder(borderRadius: AppRadii.pill),
-                  ),
-                  child: Text(
-                    update.isComplete ? 'Done' : 'Processing…',
-                    style: AppTypography.titleMedium,
-                  ),
-                ),
-              ),
-            ],
+            ),
           );
         },
       ),

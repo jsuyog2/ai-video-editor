@@ -455,14 +455,18 @@ class GenerationStepUpdate {
     required this.detail,
     required this.progress,
     this.isComplete = false,
+    this.hasError = false,
     this.usedRemoteServer = false,
     this.outputHint,
+    this.localVideoPath,
   });
 
   final String stage;
   final String detail;
   final double progress;
   final bool isComplete;
+  final bool hasError;
   final bool usedRemoteServer;
   final String? outputHint;
+  final String? localVideoPath;
 }
