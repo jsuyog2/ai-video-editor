@@ -12,6 +12,7 @@ import '../widgets/captions_panel.dart';
 import '../widgets/effects_panel.dart';
 import '../widgets/glass_surface.dart';
 import '../widgets/hero_preview.dart';
+import '../widgets/projects_sheet.dart';
 
 enum _StudioTab {
   create('Create', Icons.video_library_rounded),
@@ -32,13 +33,17 @@ class StudioScreen extends StatefulWidget {
 
 class _StudioScreenState extends State<StudioScreen> {
   final _service = AntigravityService();
+  final _promptController = TextEditingController();
 
   _StudioTab _tab = _StudioTab.create;
-  VideoClipItem? _sampleVideo;
-  final List<VideoClipItem> _relatedVideos = [];
-  MatchMode _matchMode = MatchMode.cloneStyle;
-  CaptionConfig _captions = const CaptionConfig();
-  EffectsConfig _effects = const EffectsConfig();
+  List<StudioProject> _projects = [
+    StudioProject(
+      id: 'proj_initial',
+      name: 'First Reel',
+      createdAtMs: DateTime.now().millisecondsSinceEpoch,
+    ),
+  ];
+  String _activeProjectId = 'proj_initial';
   AntigravityConfig _agConfig = const AntigravityConfig();
   ServerHealth _health = const ServerHealth(
     connected: false,
@@ -46,16 +51,53 @@ class _StudioScreenState extends State<StudioScreen> {
   );
   bool _isGenerating = false;
 
+  static const _promptIdeas = <String>[
+    'Cinematic neon city night montage with fast beat cuts',
+    'Minimal luxury product launch reveal with soft glass glow',
+    'High-energy travel highlights with kinetic bold captions',
+    'Motivational sunrise reel with slow zoom & warm tones',
+  ];
+
+  static const _ratios = <String>['9:16', '16:9', '1:1'];
+  static const _durations = <int>[10, 15, 30, 60];
+
+  StudioProject get _activeProject {
+    return _projects.firstWhere(
+      (p) => p.id == _activeProjectId,
+      orElse: () => _projects.first,
+    );
+  }
+
   @override
   void initState() {
     super.initState();
-    _loadInitialConfig();
+    _loadInitialState();
   }
 
-  Future<void> _loadInitialConfig() async {
-    final loaded = await _service.loadConfig();
+  @override
+  void dispose() {
+    _promptController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _loadInitialState() async {
+    final config = await _service.loadConfig();
+    final (projects, activeId) = await _service.loadProjects();
     if (!mounted) return;
-    setState(() => _agConfig = loaded);
+    setState(() {
+      _agConfig = config;
+      _projects = projects;
+      _activeProjectId = activeId;
+      _promptController.text = _activeProject.prompt;
+    });
+  }
+
+  void _updateActiveProject(StudioProject updated) {
+    final next = _projects
+        .map((p) => p.id == _activeProjectId ? updated : p)
+        .toList();
+    setState(() => _projects = next);
+    _service.saveProjects(next, _activeProjectId);
   }
 
   int _fileSize(String path) {
@@ -71,15 +113,17 @@ class _StudioScreenState extends State<StudioScreen> {
       final file = await FilePicker.pickFile(type: FileType.video);
       if (file == null || file.path == null) return;
       final path = file.path!;
-      setState(() {
-        _sampleVideo = VideoClipItem(
-          id: 'sample_${DateTime.now().millisecondsSinceEpoch}',
-          name: file.name,
-          path: path,
-          sizeBytes: _fileSize(path),
-          isSample: true,
-        );
-      });
+      _updateActiveProject(
+        _activeProject.copyWith(
+          sampleVideo: MediaItem(
+            id: 'sample_${DateTime.now().millisecondsSinceEpoch}',
+            name: file.name,
+            path: path,
+            sizeBytes: _fileSize(path),
+            isSample: true,
+          ),
+        ),
+      );
     } catch (e) {
       _showSnack('Could not pick sample video: $e');
     }
@@ -89,12 +133,12 @@ class _StudioScreenState extends State<StudioScreen> {
     try {
       final files = await FilePicker.pickFiles(type: FileType.video);
       if (files.isEmpty) return;
-      final added = <VideoClipItem>[];
+      final added = <MediaItem>[];
       for (final file in files) {
         if (file.path == null) continue;
         final path = file.path!;
         added.add(
-          VideoClipItem(
+          MediaItem(
             id: 'clip_${DateTime.now().microsecondsSinceEpoch}_${added.length}',
             name: file.name,
             path: path,
@@ -103,10 +147,89 @@ class _StudioScreenState extends State<StudioScreen> {
         );
       }
       if (added.isEmpty) return;
-      setState(() => _relatedVideos.addAll(added));
+      _updateActiveProject(
+        _activeProject.copyWith(
+          relatedVideos: [..._activeProject.relatedVideos, ...added],
+        ),
+      );
     } catch (e) {
       _showSnack('Could not pick clips: $e');
     }
+  }
+
+  Future<void> _pickImages() async {
+    try {
+      final files = await FilePicker.pickFiles(type: FileType.image);
+      if (files.isEmpty) return;
+      final added = <MediaItem>[];
+      for (final file in files) {
+        if (file.path == null) continue;
+        final path = file.path!;
+        added.add(
+          MediaItem(
+            id: 'img_${DateTime.now().microsecondsSinceEpoch}_${added.length}',
+            name: file.name,
+            path: path,
+            sizeBytes: _fileSize(path),
+            isImage: true,
+          ),
+        );
+      }
+      if (added.isEmpty) return;
+      _updateActiveProject(
+        _activeProject.copyWith(
+          images: [..._activeProject.images, ...added],
+        ),
+      );
+    } catch (e) {
+      _showSnack('Could not pick images: $e');
+    }
+  }
+
+  void _openProjectsSheet() {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (context) => ProjectsSheet(
+        projects: _projects,
+        activeProjectId: _activeProjectId,
+        onSelect: (id) {
+          setState(() {
+            _activeProjectId = id;
+            _promptController.text = _activeProject.prompt;
+          });
+          _service.saveProjects(_projects, id);
+        },
+        onCreate: (name, mode) {
+          final created = StudioProject(
+            id: 'proj_${DateTime.now().millisecondsSinceEpoch}',
+            name: name,
+            createdAtMs: DateTime.now().millisecondsSinceEpoch,
+            mode: mode,
+          );
+          final next = [created, ..._projects];
+          setState(() {
+            _projects = next;
+            _activeProjectId = created.id;
+            _promptController.text = '';
+          });
+          _service.saveProjects(next, created.id);
+        },
+        onDelete: (id) {
+          if (_projects.length <= 1) return;
+          final next = _projects.where((p) => p.id != id).toList();
+          final nextActive =
+              _activeProjectId == id ? next.first.id : _activeProjectId;
+          setState(() {
+            _projects = next;
+            _activeProjectId = nextActive;
+            _promptController.text = _activeProject.prompt;
+          });
+          _service.saveProjects(next, nextActive);
+        },
+      ),
+    );
   }
 
   void _openAntigravitySheet() {
@@ -140,13 +263,9 @@ class _StudioScreenState extends State<StudioScreen> {
         stream: _service.generateVideo(
           config: _agConfig,
           isConnected: _health.connected,
-          sampleVideo: _sampleVideo,
-          relatedVideos: _relatedVideos,
-          matchMode: _matchMode,
-          captions: _captions,
-          effects: _effects,
+          project: _activeProject,
         ),
-        accentColor: _effects.lut.secondaryGlow,
+        accentColor: _activeProject.effects.lut.secondaryGlow,
         onDone: () {
           if (mounted) {
             setState(() => _isGenerating = false);
@@ -161,7 +280,10 @@ class _StudioScreenState extends State<StudioScreen> {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text(message, style: AppTypography.bodyMedium.copyWith(color: Colors.white)),
+        content: Text(
+          message,
+          style: AppTypography.bodyMedium.copyWith(color: Colors.white),
+        ),
         backgroundColor: AppColors.surfaceElevated,
         behavior: SnackBarBehavior.floating,
         shape: const RoundedRectangleBorder(borderRadius: AppRadii.r16),
@@ -169,9 +291,22 @@ class _StudioScreenState extends State<StudioScreen> {
     );
   }
 
+  String _dockSummary(StudioProject project) {
+    return switch (project.mode) {
+      CreationMode.sampleVideo => project.sampleVideo == null
+          ? 'Sample mode · Add clips'
+          : '${project.relatedVideos.length} clip${project.relatedVideos.length == 1 ? '' : 's'} · ${project.matchMode.title}',
+      CreationMode.imagesToVideo =>
+        '${project.images.length} image${project.images.length == 1 ? '' : 's'} · ${project.aspectRatio}',
+      CreationMode.promptOnly =>
+        'Prompt · ${project.aspectRatio} · ${project.durationSec}s',
+    };
+  }
+
   @override
   Widget build(BuildContext context) {
-    final lut = _effects.lut;
+    final project = _activeProject;
+    final lut = project.effects.lut;
     final bottomPadding = MediaQuery.of(context).padding.bottom;
 
     return Scaffold(
@@ -179,7 +314,7 @@ class _StudioScreenState extends State<StudioScreen> {
         primaryGlow: lut.primaryGlow,
         secondaryGlow: lut.secondaryGlow,
         accentGlow: lut.accentGlow,
-        intensity: _effects.ambientGlow,
+        intensity: project.effects.ambientGlow,
         child: Stack(
           children: [
             SingleChildScrollView(
@@ -188,21 +323,24 @@ class _StudioScreenState extends State<StudioScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   HeroPreview(
-                    sampleVideo: _sampleVideo,
-                    relatedCount: _relatedVideos.length,
-                    matchMode: _matchMode,
-                    captions: _captions,
-                    effects: _effects,
+                    project: project,
                     isConnected: _health.connected,
+                    onProjectsTap: _openProjectsSheet,
                     onConnectTap: _openAntigravitySheet,
-                    onPickSampleTap: _pickSampleVideo,
+                    onQuickUploadTap: () {
+                      if (project.mode == CreationMode.imagesToVideo) {
+                        _pickImages();
+                      } else {
+                        _pickSampleVideo();
+                      }
+                    },
                   ),
+                  const SizedBox(height: AppSpacing.x1),
                   Padding(
                     padding: const EdgeInsets.symmetric(horizontal: AppSpacing.x2),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        // 8-point grid segmented glass navigation
                         GlassCard(
                           padding: const EdgeInsets.all(AppSpacing.x05),
                           borderRadius: AppRadii.pill,
@@ -259,16 +397,20 @@ class _StudioScreenState extends State<StudioScreen> {
                         AnimatedSwitcher(
                           duration: const Duration(milliseconds: 240),
                           child: switch (_tab) {
-                            _StudioTab.create => _buildCreateTab(lut),
+                            _StudioTab.create => _buildCreateTab(project, lut),
                             _StudioTab.captions => CaptionsPanel(
                                 key: const ValueKey('captions'),
-                                config: _captions,
-                                onChanged: (c) => setState(() => _captions = c),
+                                config: project.captions,
+                                onChanged: (c) => _updateActiveProject(
+                                  project.copyWith(captions: c),
+                                ),
                               ),
                             _StudioTab.effects => EffectsPanel(
                                 key: const ValueKey('effects'),
-                                config: _effects,
-                                onChanged: (e) => setState(() => _effects = e),
+                                config: project.effects,
+                                onChanged: (e) => _updateActiveProject(
+                                  project.copyWith(effects: e),
+                                ),
                               ),
                           },
                         ),
@@ -304,9 +446,7 @@ class _StudioScreenState extends State<StudioScreen> {
                             style: AppTypography.labelLarge,
                           ),
                           Text(
-                            _sampleVideo == null
-                                ? 'Add sample & clips to start'
-                                : '${_relatedVideos.length} clip${_relatedVideos.length == 1 ? '' : 's'} · ${_matchMode.title}',
+                            _dockSummary(project),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: AppTypography.labelSmall.copyWith(
@@ -364,9 +504,135 @@ class _StudioScreenState extends State<StudioScreen> {
     );
   }
 
-  Widget _buildCreateTab(ColorLut lut) {
+  Widget _buildCreateTab(StudioProject project, ColorLut lut) {
     return Column(
       key: const ValueKey('create'),
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        // Creation Mode Selector: Sample Video | Images | Prompt Only
+        Row(
+          children: [
+            Text(
+              'CREATION MODE',
+              style: AppTypography.labelSmall.copyWith(letterSpacing: 1.0),
+            ),
+            const Spacer(),
+            GestureDetector(
+              onTap: _openProjectsSheet,
+              child: Text(
+                '+ New Project',
+                style: AppTypography.labelSmall.copyWith(
+                  color: lut.secondaryGlow,
+                  letterSpacing: 0.2,
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: AppSpacing.x1),
+        Row(
+          children: [
+            for (final mode in CreationMode.values) ...[
+              Expanded(
+                child: GlassCard(
+                  onTap: () => _updateActiveProject(project.copyWith(mode: mode)),
+                  padding: const EdgeInsets.symmetric(
+                    vertical: AppSpacing.x1 + 4,
+                    horizontal: AppSpacing.x1,
+                  ),
+                  borderRadius: AppRadii.r16,
+                  elevated: project.mode == mode,
+                  borderColor: project.mode == mode
+                      ? lut.secondaryGlow.withValues(alpha: 0.8)
+                      : AppColors.glassBorder,
+                  child: Column(
+                    children: [
+                      Icon(
+                        mode.icon,
+                        size: 20,
+                        color: project.mode == mode
+                            ? lut.secondaryGlow
+                            : AppColors.textSecondary,
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        mode.label,
+                        style: AppTypography.labelLarge.copyWith(
+                          color: project.mode == mode
+                              ? Colors.white
+                              : AppColors.textSecondary,
+                        ),
+                      ),
+                      Text(
+                        mode.subtitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: AppTypography.labelSmall.copyWith(
+                          fontSize: 10,
+                          letterSpacing: 0.1,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              if (mode != CreationMode.promptOnly)
+                const SizedBox(width: AppSpacing.x1),
+            ],
+          ],
+        ),
+        const SizedBox(height: AppSpacing.x3),
+
+        if (project.mode == CreationMode.sampleVideo)
+          _buildSampleVideoSection(project, lut)
+        else if (project.mode == CreationMode.imagesToVideo)
+          _buildImagesSection(project, lut)
+        else
+          _buildPromptOnlySection(project, lut),
+
+        const SizedBox(height: AppSpacing.x2),
+        GlassCard(
+          onTap: _openAntigravitySheet,
+          borderRadius: AppRadii.r16,
+          child: Row(
+            children: [
+              Icon(
+                Icons.hub_rounded,
+                color: _health.connected ? AppColors.emerald : AppColors.violet,
+                size: 22,
+              ),
+              const SizedBox(width: AppSpacing.x2),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      _health.connected
+                          ? 'Connected to Antigravity'
+                          : 'Connect to Antigravity',
+                      style: AppTypography.titleMedium,
+                    ),
+                    Text(
+                      _health.connected
+                          ? _agConfig.serverUrl
+                          : 'Render with HyperFrames, Whisper & Demucs',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppTypography.bodyMedium,
+                    ),
+                  ],
+                ),
+              ),
+              const Icon(Icons.tune_rounded, color: AppColors.textSecondary, size: 20),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildSampleVideoSection(StudioProject project, ColorLut lut) {
+    return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
@@ -376,8 +642,8 @@ class _StudioScreenState extends State<StudioScreen> {
         const SizedBox(height: AppSpacing.x1),
         GlassCard(
           onTap: _pickSampleVideo,
-          elevated: _sampleVideo != null,
-          borderColor: _sampleVideo != null
+          elevated: project.sampleVideo != null,
+          borderColor: project.sampleVideo != null
               ? lut.secondaryGlow.withValues(alpha: 0.65)
               : AppColors.glassBorder,
           child: Row(
@@ -395,7 +661,7 @@ class _StudioScreenState extends State<StudioScreen> {
                   ),
                 ),
                 child: Icon(
-                  _sampleVideo == null
+                  project.sampleVideo == null
                       ? Icons.add_photo_alternate_rounded
                       : Icons.check_circle_rounded,
                   color: Colors.white,
@@ -408,16 +674,16 @@ class _StudioScreenState extends State<StudioScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      _sampleVideo?.name ?? 'Upload Sample Video',
+                      project.sampleVideo?.name ?? 'Upload Sample Video',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: AppTypography.titleMedium,
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      _sampleVideo == null
+                      project.sampleVideo == null
                           ? 'We clone its cuts, pace, color tone & captions'
-                          : '${_sampleVideo!.formattedSize} · Ready for style analysis',
+                          : '${project.sampleVideo!.formattedSize} · Ready for style analysis',
                       style: AppTypography.bodyMedium,
                     ),
                   ],
@@ -436,7 +702,7 @@ class _StudioScreenState extends State<StudioScreen> {
             ),
             const Spacer(),
             Text(
-              '${_relatedVideos.length} added',
+              '${project.relatedVideos.length} added',
               style: AppTypography.labelSmall.copyWith(color: lut.secondaryGlow),
             ),
           ],
@@ -478,9 +744,9 @@ class _StudioScreenState extends State<StudioScreen> {
             ],
           ),
         ),
-        if (_relatedVideos.isNotEmpty) ...[
+        if (project.relatedVideos.isNotEmpty) ...[
           const SizedBox(height: AppSpacing.x1),
-          for (var i = 0; i < _relatedVideos.length; i++) ...[
+          for (var i = 0; i < project.relatedVideos.length; i++) ...[
             GlassCard(
               padding: const EdgeInsets.symmetric(
                 horizontal: AppSpacing.x2,
@@ -508,7 +774,7 @@ class _StudioScreenState extends State<StudioScreen> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          _relatedVideos[i].name,
+                          project.relatedVideos[i].name,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: AppTypography.bodyLarge.copyWith(
@@ -516,7 +782,7 @@ class _StudioScreenState extends State<StudioScreen> {
                           ),
                         ),
                         Text(
-                          _relatedVideos[i].formattedSize,
+                          project.relatedVideos[i].formattedSize,
                           style: AppTypography.labelSmall,
                         ),
                       ],
@@ -526,7 +792,8 @@ class _StudioScreenState extends State<StudioScreen> {
                     icon: const Icon(Icons.close_rounded, size: 18),
                     color: AppColors.textTertiary,
                     onPressed: () {
-                      setState(() => _relatedVideos.removeAt(i));
+                      final next = [...project.relatedVideos]..removeAt(i);
+                      _updateActiveProject(project.copyWith(relatedVideos: next));
                     },
                   ),
                 ],
@@ -543,20 +810,20 @@ class _StudioScreenState extends State<StudioScreen> {
         const SizedBox(height: AppSpacing.x1),
         for (final mode in MatchMode.values) ...[
           GlassCard(
-            onTap: () => setState(() => _matchMode = mode),
+            onTap: () => _updateActiveProject(project.copyWith(matchMode: mode)),
             padding: const EdgeInsets.all(AppSpacing.x2),
             borderRadius: AppRadii.r16,
-            elevated: _matchMode == mode,
-            borderColor: _matchMode == mode
+            elevated: project.matchMode == mode,
+            borderColor: project.matchMode == mode
                 ? lut.secondaryGlow.withValues(alpha: 0.72)
                 : AppColors.glassBorder,
             child: Row(
               children: [
                 Icon(
-                  _matchMode == mode
+                  project.matchMode == mode
                       ? Icons.radio_button_checked_rounded
                       : Icons.radio_button_off_rounded,
-                  color: _matchMode == mode
+                  color: project.matchMode == mode
                       ? lut.secondaryGlow
                       : AppColors.textTertiary,
                   size: 20,
@@ -577,44 +844,290 @@ class _StudioScreenState extends State<StudioScreen> {
           ),
           const SizedBox(height: AppSpacing.x1),
         ],
-        const SizedBox(height: AppSpacing.x2),
+      ],
+    );
+  }
+
+  Widget _buildImagesSection(StudioProject project, ColorLut lut) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Text(
+              '1 · UPLOAD IMAGES',
+              style: AppTypography.labelSmall.copyWith(letterSpacing: 1.0),
+            ),
+            const Spacer(),
+            Text(
+              '${project.images.length} selected',
+              style: AppTypography.labelSmall.copyWith(color: lut.secondaryGlow),
+            ),
+          ],
+        ),
+        const SizedBox(height: AppSpacing.x1),
         GlassCard(
-          onTap: _openAntigravitySheet,
-          borderRadius: AppRadii.r16,
+          onTap: _pickImages,
           child: Row(
             children: [
-              Icon(
-                Icons.hub_rounded,
-                color: _health.connected ? AppColors.emerald : AppColors.violet,
-                size: 22,
+              Container(
+                width: 48,
+                height: 48,
+                decoration: BoxDecoration(
+                  borderRadius: AppRadii.r16,
+                  gradient: LinearGradient(
+                    colors: [
+                      lut.primaryGlow.withValues(alpha: 0.45),
+                      lut.secondaryGlow.withValues(alpha: 0.35),
+                    ],
+                  ),
+                ),
+                child: const Icon(
+                  Icons.add_photo_alternate_rounded,
+                  color: Colors.white,
+                  size: 24,
+                ),
               ),
               const SizedBox(width: AppSpacing.x2),
-              Expanded(
+              const Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
+                    Text('Pick Photos to Animate', style: AppTypography.titleMedium),
+                    SizedBox(height: 2),
                     Text(
-                      _health.connected
-                          ? 'Connected to Antigravity'
-                          : 'Connect to Antigravity',
-                      style: AppTypography.titleMedium,
-                    ),
-                    Text(
-                      _health.connected
-                          ? _agConfig.serverUrl
-                          : 'Render with HyperFrames, Whisper & Demucs',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
+                      'We turn your images into a smooth HyperFrames reel',
                       style: AppTypography.bodyMedium,
                     ),
                   ],
                 ),
               ),
-              const Icon(Icons.tune_rounded, color: AppColors.textSecondary, size: 20),
+              const Icon(Icons.add_rounded, color: AppColors.textPrimary),
             ],
           ),
         ),
+        if (project.images.isNotEmpty) ...[
+          const SizedBox(height: AppSpacing.x1),
+          SizedBox(
+            height: 88,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              itemCount: project.images.length,
+              separatorBuilder: (_, _) => const SizedBox(width: AppSpacing.x1),
+              itemBuilder: (context, i) {
+                final img = project.images[i];
+                final exists = File(img.path).existsSync();
+                return Stack(
+                  children: [
+                    ClipRRect(
+                      borderRadius: AppRadii.r16,
+                      child: Container(
+                        width: 72,
+                        height: 88,
+                        color: Colors.white10,
+                        child: exists
+                            ? Image.file(File(img.path), fit: BoxFit.cover)
+                            : const Icon(Icons.image_rounded, color: Colors.white54),
+                      ),
+                    ),
+                    Positioned(
+                      top: 4,
+                      right: 4,
+                      child: GestureDetector(
+                        onTap: () {
+                          final next = [...project.images]..removeAt(i);
+                          _updateActiveProject(project.copyWith(images: next));
+                        },
+                        child: Container(
+                          width: 22,
+                          height: 22,
+                          decoration: const BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: Colors.black87,
+                          ),
+                          child: const Icon(
+                            Icons.close_rounded,
+                            size: 13,
+                            color: Colors.white,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                );
+              },
+            ),
+          ),
+        ],
+        const SizedBox(height: AppSpacing.x3),
+        _buildPromptCard(project, lut, optional: true),
+        const SizedBox(height: AppSpacing.x2),
+        _buildFormatCard(project, lut),
       ],
+    );
+  }
+
+  Widget _buildPromptOnlySection(StudioProject project, ColorLut lut) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _buildPromptCard(project, lut, optional: false),
+        const SizedBox(height: AppSpacing.x2),
+        _buildFormatCard(project, lut),
+      ],
+    );
+  }
+
+  Widget _buildPromptCard(
+    StudioProject project,
+    ColorLut lut, {
+    required bool optional,
+  }) {
+    return GlassCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            optional ? 'MOTION & STYLE PROMPT (OPTIONAL)' : 'DESCRIBE YOUR VIDEO',
+            style: AppTypography.labelSmall.copyWith(letterSpacing: 1.0),
+          ),
+          const SizedBox(height: AppSpacing.x1),
+          TextField(
+            controller: _promptController,
+            maxLines: 3,
+            style: AppTypography.bodyLarge.copyWith(color: AppColors.textPrimary),
+            decoration: InputDecoration(
+              hintText: optional
+                  ? 'e.g. Slow parallax zoom, soft cyan glow, beat-synced cuts…'
+                  : 'e.g. Futuristic product reveal in dark glass studio with neon captions…',
+              hintStyle: AppTypography.bodyMedium,
+              filled: true,
+              fillColor: Colors.white.withValues(alpha: 0.06),
+              border: OutlineInputBorder(
+                borderRadius: AppRadii.r16,
+                borderSide: const BorderSide(color: AppColors.glassBorder),
+              ),
+              enabledBorder: OutlineInputBorder(
+                borderRadius: AppRadii.r16,
+                borderSide: const BorderSide(color: AppColors.glassBorder),
+              ),
+            ),
+            onChanged: (v) => _updateActiveProject(project.copyWith(prompt: v)),
+          ),
+          const SizedBox(height: AppSpacing.x1 + 4),
+          Wrap(
+            spacing: AppSpacing.x1,
+            runSpacing: AppSpacing.x1,
+            children: [
+              for (final idea in _promptIdeas)
+                ActionChip(
+                  label: Text(
+                    idea,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  backgroundColor: Colors.white.withValues(alpha: 0.06),
+                  side: const BorderSide(color: AppColors.glassBorder),
+                  labelStyle: AppTypography.labelSmall.copyWith(
+                    color: AppColors.textSecondary,
+                    letterSpacing: 0.1,
+                  ),
+                  onPressed: () {
+                    _promptController.text = idea;
+                    _updateActiveProject(project.copyWith(prompt: idea));
+                  },
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildFormatCard(StudioProject project, ColorLut lut) {
+    return GlassCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text('Format & Length', style: AppTypography.titleMedium),
+          const SizedBox(height: AppSpacing.x2),
+          Row(
+            children: [
+              for (final ratio in _ratios) ...[
+                Expanded(
+                  child: GestureDetector(
+                    onTap: () => _updateActiveProject(
+                      project.copyWith(aspectRatio: ratio),
+                    ),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(vertical: AppSpacing.x1),
+                      decoration: BoxDecoration(
+                        borderRadius: AppRadii.r16,
+                        color: project.aspectRatio == ratio
+                            ? lut.secondaryGlow.withValues(alpha: 0.24)
+                            : Colors.white.withValues(alpha: 0.06),
+                        border: Border.all(
+                          color: project.aspectRatio == ratio
+                              ? lut.secondaryGlow.withValues(alpha: 0.7)
+                              : AppColors.glassBorder,
+                        ),
+                      ),
+                      alignment: Alignment.center,
+                      child: Text(
+                        ratio,
+                        style: AppTypography.labelLarge.copyWith(
+                          color: project.aspectRatio == ratio
+                              ? Colors.white
+                              : AppColors.textSecondary,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                if (ratio != _ratios.last) const SizedBox(width: AppSpacing.x1),
+              ],
+            ],
+          ),
+          const SizedBox(height: AppSpacing.x2),
+          Row(
+            children: [
+              for (final sec in _durations) ...[
+                Expanded(
+                  child: GestureDetector(
+                    onTap: () => _updateActiveProject(
+                      project.copyWith(durationSec: sec),
+                    ),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(vertical: AppSpacing.x1),
+                      decoration: BoxDecoration(
+                        borderRadius: AppRadii.r16,
+                        color: project.durationSec == sec
+                            ? lut.primaryGlow.withValues(alpha: 0.28)
+                            : Colors.white.withValues(alpha: 0.06),
+                        border: Border.all(
+                          color: project.durationSec == sec
+                              ? lut.primaryGlow.withValues(alpha: 0.75)
+                              : AppColors.glassBorder,
+                        ),
+                      ),
+                      alignment: Alignment.center,
+                      child: Text(
+                        '${sec}s',
+                        style: AppTypography.labelLarge.copyWith(
+                          color: project.durationSec == sec
+                              ? Colors.white
+                              : AppColors.textSecondary,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                if (sec != _durations.last) const SizedBox(width: AppSpacing.x1),
+              ],
+            ],
+          ),
+        ],
+      ),
     );
   }
 }
@@ -651,7 +1164,7 @@ class _GenerationProgressSheet extends StatelessWidget {
           final update = snapshot.data ??
               const GenerationStepUpdate(
                 stage: 'Starting pipeline…',
-                detail: 'Preparing sample & related clips',
+                detail: 'Preparing project assets',
                 progress: 0.08,
               );
 
@@ -690,7 +1203,9 @@ class _GenerationProgressSheet extends StatelessWidget {
                 const SizedBox(height: AppSpacing.x2),
                 Text(
                   update.outputHint!,
-                  style: AppTypography.labelSmall.copyWith(color: AppColors.textSecondary),
+                  style: AppTypography.labelSmall.copyWith(
+                    color: AppColors.textSecondary,
+                  ),
                 ),
               ],
               const SizedBox(height: AppSpacing.x3),

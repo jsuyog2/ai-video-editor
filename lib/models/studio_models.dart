@@ -1,28 +1,175 @@
 import 'package:material_ui/material_ui.dart';
 
-class VideoClipItem {
-  const VideoClipItem({
+enum CreationMode {
+  sampleVideo('Sample', 'Video clone', Icons.video_library_rounded),
+  imagesToVideo('Images', 'Photo reel', Icons.collections_rounded),
+  promptOnly('Prompt', 'Text to video', Icons.auto_awesome_rounded);
+
+  const CreationMode(this.label, this.subtitle, this.icon);
+  final String label;
+  final String subtitle;
+  final IconData icon;
+}
+
+class MediaItem {
+  const MediaItem({
     required this.id,
     required this.name,
     required this.path,
     required this.sizeBytes,
-    this.durationSec = 0,
     this.isSample = false,
+    this.isImage = false,
   });
 
   final String id;
   final String name;
   final String path;
   final int sizeBytes;
-  final double durationSec;
   final bool isSample;
+  final bool isImage;
 
   String get formattedSize {
-    if (sizeBytes <= 0) return 'Local clip';
+    if (sizeBytes <= 0) return isImage ? 'Local image' : 'Local clip';
     final mb = sizeBytes / (1024 * 1024);
     if (mb >= 1) return '${mb.toStringAsFixed(1)} MB';
     final kb = sizeBytes / 1024;
     return '${kb.toStringAsFixed(0)} KB';
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'path': path,
+        'sizeBytes': sizeBytes,
+        'isSample': isSample,
+        'isImage': isImage,
+      };
+
+  factory MediaItem.fromJson(Map<String, dynamic> json) => MediaItem(
+        id: json['id'] as String? ?? '',
+        name: json['name'] as String? ?? 'Media',
+        path: json['path'] as String? ?? '',
+        sizeBytes: (json['sizeBytes'] as num?)?.toInt() ?? 0,
+        isSample: json['isSample'] as bool? ?? false,
+        isImage: json['isImage'] as bool? ?? false,
+      );
+}
+
+class StudioProject {
+  const StudioProject({
+    required this.id,
+    required this.name,
+    required this.createdAtMs,
+    this.mode = CreationMode.sampleVideo,
+    this.prompt = '',
+    this.aspectRatio = '9:16',
+    this.durationSec = 15,
+    this.sampleVideo,
+    this.relatedVideos = const [],
+    this.images = const [],
+    this.matchMode = MatchMode.cloneStyle,
+    this.captions = const CaptionConfig(),
+    this.effects = const EffectsConfig(),
+  });
+
+  final String id;
+  final String name;
+  final int createdAtMs;
+  final CreationMode mode;
+  final String prompt;
+  final String aspectRatio;
+  final int durationSec;
+  final MediaItem? sampleVideo;
+  final List<MediaItem> relatedVideos;
+  final List<MediaItem> images;
+  final MatchMode matchMode;
+  final CaptionConfig captions;
+  final EffectsConfig effects;
+
+  StudioProject copyWith({
+    String? name,
+    CreationMode? mode,
+    String? prompt,
+    String? aspectRatio,
+    int? durationSec,
+    MediaItem? sampleVideo,
+    bool clearSampleVideo = false,
+    List<MediaItem>? relatedVideos,
+    List<MediaItem>? images,
+    MatchMode? matchMode,
+    CaptionConfig? captions,
+    EffectsConfig? effects,
+  }) {
+    return StudioProject(
+      id: id,
+      name: name ?? this.name,
+      createdAtMs: createdAtMs,
+      mode: mode ?? this.mode,
+      prompt: prompt ?? this.prompt,
+      aspectRatio: aspectRatio ?? this.aspectRatio,
+      durationSec: durationSec ?? this.durationSec,
+      sampleVideo: clearSampleVideo ? null : (sampleVideo ?? this.sampleVideo),
+      relatedVideos: relatedVideos ?? this.relatedVideos,
+      images: images ?? this.images,
+      matchMode: matchMode ?? this.matchMode,
+      captions: captions ?? this.captions,
+      effects: effects ?? this.effects,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'createdAtMs': createdAtMs,
+        'mode': mode.name,
+        'prompt': prompt,
+        'aspectRatio': aspectRatio,
+        'durationSec': durationSec,
+        'sampleVideo': sampleVideo?.toJson(),
+        'relatedVideos': relatedVideos.map((e) => e.toJson()).toList(),
+        'images': images.map((e) => e.toJson()).toList(),
+        'matchMode': matchMode.name,
+        'captions': captions.toJson(),
+        'effects': effects.toJson(),
+      };
+
+  factory StudioProject.fromJson(Map<String, dynamic> json) {
+    final modeName = json['mode'] as String?;
+    final matchName = json['matchMode'] as String?;
+    return StudioProject(
+      id: json['id'] as String? ?? 'proj_default',
+      name: json['name'] as String? ?? 'Untitled Project',
+      createdAtMs: (json['createdAtMs'] as num?)?.toInt() ??
+          DateTime.now().millisecondsSinceEpoch,
+      mode: CreationMode.values.firstWhere(
+        (m) => m.name == modeName,
+        orElse: () => CreationMode.sampleVideo,
+      ),
+      prompt: json['prompt'] as String? ?? '',
+      aspectRatio: json['aspectRatio'] as String? ?? '9:16',
+      durationSec: (json['durationSec'] as num?)?.toInt() ?? 15,
+      sampleVideo: json['sampleVideo'] is Map<String, dynamic>
+          ? MediaItem.fromJson(json['sampleVideo'] as Map<String, dynamic>)
+          : null,
+      relatedVideos: ((json['relatedVideos'] as List?) ?? const [])
+          .whereType<Map<String, dynamic>>()
+          .map(MediaItem.fromJson)
+          .toList(),
+      images: ((json['images'] as List?) ?? const [])
+          .whereType<Map<String, dynamic>>()
+          .map(MediaItem.fromJson)
+          .toList(),
+      matchMode: MatchMode.values.firstWhere(
+        (m) => m.name == matchName,
+        orElse: () => MatchMode.cloneStyle,
+      ),
+      captions: json['captions'] is Map<String, dynamic>
+          ? CaptionConfig.fromJson(json['captions'] as Map<String, dynamic>)
+          : const CaptionConfig(),
+      effects: json['effects'] is Map<String, dynamic>
+          ? EffectsConfig.fromJson(json['effects'] as Map<String, dynamic>)
+          : const EffectsConfig(),
+    );
   }
 }
 
@@ -114,7 +261,7 @@ class CaptionConfig {
   const CaptionConfig({
     this.enabled = true,
     this.style = CaptionStyle.kineticPop,
-    this.position = CaptionPosition.bottom,
+    this.position = CaptionPosition.center,
     this.fontScale = 1.0,
     this.highlightColor = const Color(0xFF22D3EE),
     this.wordByWord = true,
@@ -158,10 +305,38 @@ class CaptionConfig {
         'style': style.name,
         'position': position.name,
         'fontScale': fontScale,
-        'highlightColor': '#${highlightColor.toARGB32().toRadixString(16).padLeft(8, '0').substring(2)}',
+        'highlightColor':
+            '#${highlightColor.toARGB32().toRadixString(16).padLeft(8, '0').substring(2)}',
         'wordByWord': wordByWord,
         'language': language,
+        'sampleText': sampleText,
       };
+
+  factory CaptionConfig.fromJson(Map<String, dynamic> json) {
+    final styleName = json['style'] as String?;
+    final posName = json['position'] as String?;
+    final hex = (json['highlightColor'] as String?)?.replaceAll('#', '');
+    final parsedColor = hex != null && hex.length == 6
+        ? Color(int.parse('FF$hex', radix: 16))
+        : const Color(0xFF22D3EE);
+    return CaptionConfig(
+      enabled: json['enabled'] as bool? ?? true,
+      style: CaptionStyle.values.firstWhere(
+        (s) => s.name == styleName,
+        orElse: () => CaptionStyle.kineticPop,
+      ),
+      position: CaptionPosition.values.firstWhere(
+        (p) => p.name == posName,
+        orElse: () => CaptionPosition.center,
+      ),
+      fontScale: (json['fontScale'] as num?)?.toDouble() ?? 1.0,
+      highlightColor: parsedColor,
+      wordByWord: json['wordByWord'] as bool? ?? true,
+      language: json['language'] as String? ?? 'auto',
+      sampleText: json['sampleText'] as String? ??
+          'Create studio reels powered by Antigravity',
+    );
+  }
 }
 
 class EffectsConfig {
@@ -217,6 +392,27 @@ class EffectsConfig {
         'chromaticSplit': chromaticSplit,
         'beatShake': beatShake,
       };
+
+  factory EffectsConfig.fromJson(Map<String, dynamic> json) {
+    final tName = json['transition'] as String?;
+    final lName = json['lut'] as String?;
+    return EffectsConfig(
+      transition: TransitionPreset.values.firstWhere(
+        (t) => t.name == tName,
+        orElse: () => TransitionPreset.smoothZoom,
+      ),
+      lut: ColorLut.values.firstWhere(
+        (l) => l.name == lName,
+        orElse: () => ColorLut.cinematic,
+      ),
+      ambientGlow: (json['ambientGlow'] as num?)?.toDouble() ?? 0.72,
+      motionBlur: (json['motionBlur'] as num?)?.toDouble() ?? 0.35,
+      filmGrain: (json['filmGrain'] as num?)?.toDouble() ?? 0.18,
+      vignette: (json['vignette'] as num?)?.toDouble() ?? 0.42,
+      chromaticSplit: json['chromaticSplit'] as bool? ?? false,
+      beatShake: json['beatShake'] as bool? ?? true,
+    );
+  }
 }
 
 class AntigravityConfig {
@@ -233,22 +429,6 @@ class AntigravityConfig {
   final String whisperModel;
   final bool useHyperFrames;
   final bool useDemucs;
-
-  AntigravityConfig copyWith({
-    String? serverUrl,
-    String? apiToken,
-    String? whisperModel,
-    bool? useHyperFrames,
-    bool? useDemucs,
-  }) {
-    return AntigravityConfig(
-      serverUrl: serverUrl ?? this.serverUrl,
-      apiToken: apiToken ?? this.apiToken,
-      whisperModel: whisperModel ?? this.whisperModel,
-      useHyperFrames: useHyperFrames ?? this.useHyperFrames,
-      useDemucs: useDemucs ?? this.useDemucs,
-    );
-  }
 }
 
 class ServerHealth {

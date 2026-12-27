@@ -13,6 +13,8 @@ class AntigravityService {
   static const _kWhisperModel = 'ag_whisper_model';
   static const _kUseHyperFrames = 'ag_use_hyperframes';
   static const _kUseDemucs = 'ag_use_demucs';
+  static const _kProjects = 'ag_projects_v1';
+  static const _kActiveProjectId = 'ag_active_project_id';
 
   Future<AntigravityConfig> loadConfig() async {
     final prefs = await SharedPreferences.getInstance();
@@ -32,6 +34,46 @@ class AntigravityService {
     await prefs.setString(_kWhisperModel, config.whisperModel);
     await prefs.setBool(_kUseHyperFrames, config.useHyperFrames);
     await prefs.setBool(_kUseDemucs, config.useDemucs);
+  }
+
+  Future<(List<StudioProject>, String)> loadProjects() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_kProjects);
+    final activeId = prefs.getString(_kActiveProjectId);
+
+    if (raw != null && raw.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(raw) as List<dynamic>;
+        final projects = decoded
+            .whereType<Map<String, dynamic>>()
+            .map(StudioProject.fromJson)
+            .toList();
+        if (projects.isNotEmpty) {
+          final validId = projects.any((p) => p.id == activeId)
+              ? activeId!
+              : projects.first.id;
+          return (projects, validId);
+        }
+      } catch (_) {
+        // Fallback to default project if stored JSON is invalid.
+      }
+    }
+
+    final initial = StudioProject(
+      id: 'proj_${DateTime.now().millisecondsSinceEpoch}',
+      name: 'First Reel',
+      createdAtMs: DateTime.now().millisecondsSinceEpoch,
+    );
+    return ([initial], initial.id);
+  }
+
+  Future<void> saveProjects(List<StudioProject> projects, String activeId) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+      _kProjects,
+      jsonEncode(projects.map((p) => p.toJson()).toList()),
+    );
+    await prefs.setString(_kActiveProjectId, activeId);
   }
 
   String _normalizeBaseUrl(String raw) {
@@ -73,7 +115,8 @@ class AntigravityService {
         final services = (data['services'] as Map<String, dynamic>?) ?? {};
         return ServerHealth(
           connected: true,
-          message: (data['message'] as String?) ?? 'Connected to Antigravity Studio',
+          message:
+              (data['message'] as String?) ?? 'Connected to Antigravity Studio',
           hyperFramesReady: services['hyperframes'] == true,
           whisperReady: services['whisper'] == true,
           demucsReady: services['demucs'] == true,
@@ -106,19 +149,15 @@ class AntigravityService {
   Stream<GenerationStepUpdate> generateVideo({
     required AntigravityConfig config,
     required bool isConnected,
-    required VideoClipItem? sampleVideo,
-    required List<VideoClipItem> relatedVideos,
-    required MatchMode matchMode,
-    required CaptionConfig captions,
-    required EffectsConfig effects,
+    required StudioProject project,
   }) async* {
     final baseUrl = _normalizeBaseUrl(config.serverUrl);
 
     if (isConnected && baseUrl.isNotEmpty) {
-      yield const GenerationStepUpdate(
-        stage: 'Uploading clips to Antigravity',
-        detail: 'Packaging sample video, clips & recipe…',
-        progress: 0.14,
+      yield GenerationStepUpdate(
+        stage: 'Uploading "${project.name}"',
+        detail: 'Sending ${project.mode.label.toLowerCase()} assets & prompt…',
+        progress: 0.16,
         usedRemoteServer: true,
       );
 
@@ -127,24 +166,41 @@ class AntigravityService {
         final request = http.MultipartRequest('POST', uri);
         request.headers.addAll(_headers(config));
         request.fields['payload'] = jsonEncode({
-          'matchMode': matchMode.name,
+          'projectId': project.id,
+          'projectName': project.name,
+          'creationMode': project.mode.name,
+          'prompt': project.prompt,
+          'aspectRatio': project.aspectRatio,
+          'durationSec': project.durationSec,
+          'matchMode': project.matchMode.name,
           'whisperModel': config.whisperModel,
           'useHyperFrames': config.useHyperFrames,
           'useDemucs': config.useDemucs,
-          'captions': captions.toJson(),
-          'effects': effects.toJson(),
+          'captions': project.captions.toJson(),
+          'effects': project.effects.toJson(),
         });
 
-        if (sampleVideo != null && File(sampleVideo.path).existsSync()) {
-          request.files.add(
-            await http.MultipartFile.fromPath('sample', sampleVideo.path),
-          );
-        }
-        for (final clip in relatedVideos) {
-          if (File(clip.path).existsSync()) {
+        if (project.mode == CreationMode.sampleVideo) {
+          final sample = project.sampleVideo;
+          if (sample != null && File(sample.path).existsSync()) {
             request.files.add(
-              await http.MultipartFile.fromPath('clips', clip.path),
+              await http.MultipartFile.fromPath('sample', sample.path),
             );
+          }
+          for (final clip in project.relatedVideos) {
+            if (File(clip.path).existsSync()) {
+              request.files.add(
+                await http.MultipartFile.fromPath('clips', clip.path),
+              );
+            }
+          }
+        } else if (project.mode == CreationMode.imagesToVideo) {
+          for (final img in project.images) {
+            if (File(img.path).existsSync()) {
+              request.files.add(
+                await http.MultipartFile.fromPath('images', img.path),
+              );
+            }
           }
         }
 
@@ -157,17 +213,17 @@ class AntigravityService {
           yield GenerationStepUpdate(
             stage: 'Queued on Antigravity',
             detail: 'HyperFrames render job #$jobId accepted.',
-            progress: 0.45,
+            progress: 0.5,
             usedRemoteServer: true,
           );
-          await Future<void>.delayed(const Duration(milliseconds: 700));
+          await Future<void>.delayed(const Duration(milliseconds: 650));
           yield GenerationStepUpdate(
-            stage: 'Analyzing sample style',
-            detail: 'Extracting pacing, transitions & LUT profile…',
-            progress: 0.72,
+            stage: 'Composing scenes',
+            detail: 'Building ${project.aspectRatio} · ${project.durationSec}s timeline…',
+            progress: 0.78,
             usedRemoteServer: true,
           );
-          await Future<void>.delayed(const Duration(milliseconds: 700));
+          await Future<void>.delayed(const Duration(milliseconds: 650));
           yield GenerationStepUpdate(
             stage: 'Complete',
             detail: 'Job #$jobId ready on Antigravity host.',
@@ -179,35 +235,44 @@ class AntigravityService {
           return;
         }
       } catch (_) {
-        // Gracefully fall back to local preview pipeline below.
+        // Fall through to local preview pipeline below.
       }
     }
 
-    // Local interactive preview pipeline when not connected to a live host
+    final firstStep = switch (project.mode) {
+      CreationMode.sampleVideo => (
+          'Analyzing sample rhythm',
+          project.sampleVideo != null
+              ? 'Scanning ${project.sampleVideo!.name} for cuts & color curve'
+              : 'Loading cinematic sample pacing template',
+        ),
+      CreationMode.imagesToVideo => (
+          'Sequencing ${project.images.length} image${project.images.length == 1 ? '' : 's'}',
+          project.prompt.isNotEmpty
+              ? 'Applying prompt motion: "${project.prompt}"'
+              : 'Adding parallax & smooth zoom keyframes',
+        ),
+      CreationMode.promptOnly => (
+          'Directing prompt storyboard',
+          project.prompt.isNotEmpty
+              ? 'Generating ${project.durationSec}s ${project.aspectRatio} scenes from prompt'
+              : 'Building ambient motion storyboard',
+        ),
+    };
+
     final steps = <(String, String, double)>[
+      (firstStep.$1, firstStep.$2, 0.25),
       (
-        'Analyzing sample rhythm',
-        sampleVideo != null
-            ? 'Scanning ${sampleVideo.name} for cuts & color curve'
-            : 'Loading cinematic sample pacing template',
-        0.22,
-      ),
-      (
-        'Aligning ${relatedVideos.length} source clip${relatedVideos.length == 1 ? '' : 's'}',
-        'Applying ${matchMode.title} timeline mapping',
-        0.44,
+        'Applying ${project.effects.transition.label}',
+        'Color grading with ${project.effects.lut.label} ambient LUT',
+        0.52,
       ),
       (
         'Whisper (${config.whisperModel})',
-        captions.enabled
-            ? 'Preparing ${captions.style.label} word-sync captions'
+        project.captions.enabled
+            ? 'Preparing ${project.captions.style.label} word-sync captions'
             : 'Captions bypassed for clean visual cut',
-        0.66,
-      ),
-      (
-        config.useDemucs ? 'Demucs audio separation' : 'Audio beat detection',
-        'Locking ${effects.transition.label} cuts & ${effects.lut.label} LUT',
-        0.84,
+        0.78,
       ),
       (
         'HyperFrames composition ready',
@@ -225,11 +290,11 @@ class AntigravityService {
         isComplete: i == steps.length - 1,
         usedRemoteServer: false,
         outputHint: i == steps.length - 1
-            ? 'Connect bridge/server.mjs to export 1080p MP4'
+            ? 'Connect bridge/server.mjs to export ${project.aspectRatio} MP4'
             : null,
       );
       if (i < steps.length - 1) {
-        await Future<void>.delayed(const Duration(milliseconds: 700));
+        await Future<void>.delayed(const Duration(milliseconds: 650));
       }
     }
   }

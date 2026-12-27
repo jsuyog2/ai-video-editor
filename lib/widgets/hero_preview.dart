@@ -8,30 +8,23 @@ import '../models/studio_models.dart';
 import '../theme/design_tokens.dart';
 import 'glass_surface.dart';
 
-/// Full-bleed hero viewport that bleeds behind the status bar and top glass
-/// header. Plays the uploaded sample video when available, or renders a live
-/// ambient motion preview with animated captions and FX overlays.
+/// Full-bleed hero viewport with strictly separated vertical zones so the
+/// animated caption overlay NEVER overlaps the headline, badges, or buttons.
 class HeroPreview extends StatefulWidget {
   const HeroPreview({
     super.key,
-    required this.sampleVideo,
-    required this.relatedCount,
-    required this.matchMode,
-    required this.captions,
-    required this.effects,
+    required this.project,
     required this.isConnected,
+    required this.onProjectsTap,
     required this.onConnectTap,
-    required this.onPickSampleTap,
+    required this.onQuickUploadTap,
   });
 
-  final VideoClipItem? sampleVideo;
-  final int relatedCount;
-  final MatchMode matchMode;
-  final CaptionConfig captions;
-  final EffectsConfig effects;
+  final StudioProject project;
   final bool isConnected;
+  final VoidCallback onProjectsTap;
   final VoidCallback onConnectTap;
-  final VoidCallback onPickSampleTap;
+  final VoidCallback onQuickUploadTap;
 
   @override
   State<HeroPreview> createState() => _HeroPreviewState();
@@ -57,18 +50,26 @@ class _HeroPreviewState extends State<HeroPreview>
   @override
   void didUpdateWidget(covariant HeroPreview oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.sampleVideo?.path != widget.sampleVideo?.path) {
+    if (oldWidget.project.sampleVideo?.path != widget.project.sampleVideo?.path ||
+        oldWidget.project.mode != widget.project.mode) {
       _syncVideoController();
     }
   }
 
   Future<void> _syncVideoController() async {
-    final path = widget.sampleVideo?.path;
-    if (path == null || path == _loadedPath) return;
+    final path = widget.project.mode == CreationMode.sampleVideo
+        ? widget.project.sampleVideo?.path
+        : null;
+    if (path == _loadedPath) return;
 
     await _videoController?.dispose();
     _videoController = null;
     _loadedPath = path;
+
+    if (path == null) {
+      if (mounted) setState(() {});
+      return;
+    }
 
     try {
       final file = File(path);
@@ -77,19 +78,14 @@ class _HeroPreviewState extends State<HeroPreview>
       await controller.initialize();
       await controller.setLooping(true);
       await controller.setVolume(0);
-      if (_isPlaying) {
-        await controller.play();
-      }
+      if (_isPlaying) await controller.play();
       if (!mounted) {
         await controller.dispose();
         return;
       }
       setState(() => _videoController = controller);
     } catch (_) {
-      // Fallback cleanly to animated preview canvas if codec/path unsupported.
-      if (mounted) {
-        setState(() => _videoController = null);
-      }
+      if (mounted) setState(() => _videoController = null);
     }
   }
 
@@ -113,265 +109,347 @@ class _HeroPreviewState extends State<HeroPreview>
     });
   }
 
+  String _heroEyebrow() {
+    return switch (widget.project.mode) {
+      CreationMode.sampleVideo => widget.project.sampleVideo == null
+          ? 'SAMPLE VIDEO STUDIO'
+          : 'SAMPLE · ${widget.project.matchMode.title.toUpperCase()}',
+      CreationMode.imagesToVideo =>
+        'IMAGES TO VIDEO · ${widget.project.aspectRatio}',
+      CreationMode.promptOnly =>
+        'PROMPT TO VIDEO · ${widget.project.aspectRatio}',
+    };
+  }
+
+  String _heroTitle() {
+    return switch (widget.project.mode) {
+      CreationMode.sampleVideo => widget.project.sampleVideo?.name ??
+          'Make any clip\nlook like your sample.',
+      CreationMode.imagesToVideo => widget.project.images.isEmpty
+          ? 'Animate photos\nwith AI motion.'
+          : '${widget.project.images.length} image${widget.project.images.length == 1 ? '' : 's'} ready',
+      CreationMode.promptOnly => widget.project.prompt.trim().isEmpty
+          ? 'Describe your video\nin one prompt.'
+          : widget.project.prompt.trim(),
+    };
+  }
+
+  String _assetCountLabel() {
+    return switch (widget.project.mode) {
+      CreationMode.sampleVideo =>
+        '${widget.project.relatedVideos.length} clip${widget.project.relatedVideos.length == 1 ? '' : 's'}',
+      CreationMode.imagesToVideo =>
+        '${widget.project.images.length} photo${widget.project.images.length == 1 ? '' : 's'}',
+      CreationMode.promptOnly => '${widget.project.durationSec}s',
+    };
+  }
+
   @override
   Widget build(BuildContext context) {
     final topPadding = MediaQuery.of(context).padding.top;
-    final screenHeight = MediaQuery.of(context).size.height;
-    final heroHeight = (screenHeight * 0.44).clamp(320.0, 424.0);
-    final lut = widget.effects.lut;
+    final lut = widget.project.effects.lut;
+    final hasImage = widget.project.mode == CreationMode.imagesToVideo &&
+        widget.project.images.isNotEmpty &&
+        File(widget.project.images.first.path).existsSync();
 
     return SizedBox(
-      height: heroHeight,
       width: double.infinity,
       child: Stack(
-        fit: StackFit.expand,
         children: [
-          // 1. Live Video or Dynamic Motion Graphics Backdrop
-          if (_videoController != null && _videoController!.value.isInitialized)
-            FittedBox(
-              fit: BoxFit.cover,
-              clipBehavior: Clip.hardEdge,
-              child: SizedBox(
-                width: _videoController!.value.size.width,
-                height: _videoController!.value.size.height,
-                child: VideoPlayer(_videoController!),
-              ),
-            )
-          else
-            AnimatedBuilder(
-              animation: _anim,
-              builder: (context, _) {
-                return CustomPaint(
-                  painter: _HeroMotionPainter(
-                    progress: _anim.value,
-                    primary: lut.primaryGlow,
-                    secondary: lut.secondaryGlow,
-                    accent: lut.accentGlow,
-                    transition: widget.effects.transition,
-                    beatShake: widget.effects.beatShake,
-                  ),
-                );
-              },
-            ),
+          // 1. Full-bleed background visual (video, first image, or ambient motion)
+          Positioned.fill(
+            child: _videoController != null &&
+                    _videoController!.value.isInitialized
+                ? FittedBox(
+                    fit: BoxFit.cover,
+                    clipBehavior: Clip.hardEdge,
+                    child: SizedBox(
+                      width: _videoController!.value.size.width,
+                      height: _videoController!.value.size.height,
+                      child: VideoPlayer(_videoController!),
+                    ),
+                  )
+                : hasImage
+                    ? Image.file(
+                        File(widget.project.images.first.path),
+                        fit: BoxFit.cover,
+                      )
+                    : AnimatedBuilder(
+                        animation: _anim,
+                        builder: (context, _) {
+                          return CustomPaint(
+                            painter: _HeroMotionPainter(
+                              progress: _anim.value,
+                              primary: lut.primaryGlow,
+                              secondary: lut.secondaryGlow,
+                              accent: lut.accentGlow,
+                              beatShake: widget.project.effects.beatShake,
+                            ),
+                          );
+                        },
+                      ),
+          ),
 
-          // 2. Vignette & bottom fade into app canvas for crisp visual hierarchy
-          DecoratedBox(
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                stops: const [0.0, 0.28, 0.68, 1.0],
-                colors: [
-                  Colors.black.withValues(alpha: 0.48),
-                  Colors.transparent,
-                  AppColors.canvas.withValues(alpha: 0.35 + widget.effects.vignette * 0.35),
-                  AppColors.canvas,
-                ],
+          // 2. Smooth scrim fading into obsidian canvas
+          Positioned.fill(
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  stops: const [0.0, 0.30, 0.68, 1.0],
+                  colors: [
+                    Colors.black.withValues(alpha: 0.45),
+                    Colors.transparent,
+                    AppColors.canvas.withValues(
+                      alpha: 0.48 + widget.project.effects.vignette * 0.30,
+                    ),
+                    AppColors.canvas,
+                  ],
+                ),
               ),
             ),
           ),
 
-          // 3. Subtle chromatic split edge tint when enabled
-          if (widget.effects.chromaticSplit)
-            IgnorePointer(
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.centerLeft,
-                    end: Alignment.centerRight,
-                    colors: [
-                      AppColors.cyan.withValues(alpha: 0.14),
-                      Colors.transparent,
-                      AppColors.coral.withValues(alpha: 0.14),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-
-          // 4. Live animated captions preview
-          if (widget.captions.enabled)
+          // 3. Optional chromatic split edge tint
+          if (widget.project.effects.chromaticSplit)
             Positioned.fill(
-              top: topPadding + AppSpacing.x7,
-              bottom: AppSpacing.x8 + AppSpacing.x2,
-              left: AppSpacing.x3,
-              right: AppSpacing.x3,
-              child: AnimatedBuilder(
-                animation: _anim,
-                builder: (context, _) {
-                  return _LiveCaptionOverlay(
-                    config: widget.captions,
-                    progress: _anim.value,
-                  );
-                },
+              child: IgnorePointer(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.centerLeft,
+                      end: Alignment.centerRight,
+                      colors: [
+                        AppColors.cyan.withValues(alpha: 0.14),
+                        Colors.transparent,
+                        AppColors.coral.withValues(alpha: 0.14),
+                      ],
+                    ),
+                  ),
+                ),
               ),
             ),
 
-          // 5. Floating top glass header
-          Positioned(
-            top: topPadding + AppSpacing.x1,
-            left: AppSpacing.x2,
-            right: AppSpacing.x2,
-            child: Row(
+          // 4. Non-overlapping Column layout: Header -> Caption Stage -> Headline & Controls
+          Padding(
+            padding: EdgeInsets.fromLTRB(
+              AppSpacing.x2,
+              topPadding + AppSpacing.x1,
+              AppSpacing.x2,
+              AppSpacing.x2,
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
               children: [
-                GlassPill(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: AppSpacing.x2,
-                    vertical: AppSpacing.x1,
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Container(
-                        width: 24,
-                        height: 24,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          gradient: LinearGradient(
-                            colors: [lut.primaryGlow, lut.secondaryGlow],
-                          ),
-                        ),
-                        child: const Icon(
-                          Icons.auto_awesome_rounded,
-                          size: 14,
-                          color: Colors.white,
-                        ),
+                // Uniform 40px-tall glass header bar
+                Row(
+                  children: [
+                    GlassPill(
+                      onTap: widget.onProjectsTap,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: AppSpacing.x1 + 4,
                       ),
-                      const SizedBox(width: AppSpacing.x1),
-                      const Text(
-                        'FrameFlow',
-                        style: AppTypography.labelLarge,
-                      ),
-                    ],
-                  ),
-                ),
-                const Spacer(),
-                GlassPill(
-                  onTap: widget.onConnectTap,
-                  color: widget.isConnected
-                      ? AppColors.emerald.withValues(alpha: 0.16)
-                      : AppColors.glassFillMid,
-                  borderColor: widget.isConnected
-                      ? AppColors.emerald.withValues(alpha: 0.45)
-                      : AppColors.glassBorder,
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Container(
-                        width: 8,
-                        height: 8,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: widget.isConnected
-                              ? AppColors.emerald
-                              : AppColors.amber,
-                          boxShadow: [
-                            BoxShadow(
-                              color: (widget.isConnected
-                                      ? AppColors.emerald
-                                      : AppColors.amber)
-                                  .withValues(alpha: 0.7),
-                              blurRadius: 8,
+                      child: SizedBox(
+                        height: 40,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Container(
+                              width: 24,
+                              height: 24,
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                gradient: LinearGradient(
+                                  colors: [lut.primaryGlow, lut.secondaryGlow],
+                                ),
+                              ),
+                              child: const Icon(
+                                Icons.folder_rounded,
+                                size: 13,
+                                color: Colors.white,
+                              ),
+                            ),
+                            const SizedBox(width: AppSpacing.x1),
+                            ConstrainedBox(
+                              constraints: const BoxConstraints(maxWidth: 118),
+                              child: Text(
+                                widget.project.name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: AppTypography.labelLarge,
+                              ),
+                            ),
+                            const SizedBox(width: 2),
+                            const Icon(
+                              Icons.keyboard_arrow_down_rounded,
+                              size: 16,
+                              color: AppColors.textSecondary,
                             ),
                           ],
                         ),
                       ),
-                      const SizedBox(width: AppSpacing.x1),
-                      Text(
-                        widget.isConnected ? 'Antigravity Live' : 'Connect Host',
-                        style: AppTypography.labelSmall.copyWith(
-                          color: AppColors.textPrimary,
-                          letterSpacing: 0.2,
+                    ),
+                    const Spacer(),
+                    GlassPill(
+                      onTap: widget.onConnectTap,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: AppSpacing.x1 + 6,
+                      ),
+                      color: widget.isConnected
+                          ? AppColors.emerald.withValues(alpha: 0.16)
+                          : AppColors.glassFillMid,
+                      borderColor: widget.isConnected
+                          ? AppColors.emerald.withValues(alpha: 0.45)
+                          : AppColors.glassBorder,
+                      child: SizedBox(
+                        height: 40,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Container(
+                              width: 8,
+                              height: 8,
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                color: widget.isConnected
+                                    ? AppColors.emerald
+                                    : AppColors.amber,
+                                boxShadow: [
+                                  BoxShadow(
+                                    color: (widget.isConnected
+                                            ? AppColors.emerald
+                                            : AppColors.amber)
+                                        .withValues(alpha: 0.7),
+                                    blurRadius: 8,
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: AppSpacing.x1),
+                            Text(
+                              widget.isConnected ? 'Live' : 'Connect Host',
+                              style: AppTypography.labelSmall.copyWith(
+                                color: AppColors.textPrimary,
+                                letterSpacing: 0.2,
+                              ),
+                            ),
+                          ],
                         ),
                       ),
-                    ],
+                    ),
+                  ],
+                ),
+
+                // Dedicated Caption Preview Stage (never collides with title or buttons)
+                SizedBox(
+                  height: 156,
+                  width: double.infinity,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: AppSpacing.x1,
+                      vertical: AppSpacing.x2,
+                    ),
+                    child: widget.project.captions.enabled
+                        ? AnimatedBuilder(
+                            animation: _anim,
+                            builder: (context, _) {
+                              return _LiveCaptionOverlay(
+                                config: widget.project.captions,
+                                progress: _anim.value,
+                              );
+                            },
+                          )
+                        : const SizedBox.shrink(),
                   ),
                 ),
-              ],
-            ),
-          ),
 
-          // 6. Hero copy & primary quick controls anchored cleanly on the 8-pt grid
-          Positioned(
-            left: AppSpacing.x2,
-            right: AppSpacing.x2,
-            bottom: AppSpacing.x2,
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.end,
-              children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        widget.sampleVideo == null
-                            ? 'STYLE REPLICATION STUDIO'
-                            : 'SAMPLE LOADED · ${widget.matchMode.title.toUpperCase()}',
-                        style: AppTypography.labelSmall.copyWith(
-                          color: lut.secondaryGlow,
-                          letterSpacing: 1.1,
-                        ),
-                      ),
-                      const SizedBox(height: AppSpacing.x05),
-                      Text(
-                        widget.sampleVideo == null
-                            ? 'Make any clip\nlook like your sample.'
-                            : widget.sampleVideo!.name,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: AppTypography.displayMedium,
-                      ),
-                      const SizedBox(height: AppSpacing.x1),
-                      Wrap(
-                        spacing: AppSpacing.x1,
-                        runSpacing: AppSpacing.x1,
+                // Hero headline + right-aligned 40x40 action controls
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
                         children: [
-                          _HeroMetaBadge(
-                            icon: Icons.layers_rounded,
-                            label: '${widget.relatedCount} clip${widget.relatedCount == 1 ? '' : 's'}',
+                          Text(
+                            _heroEyebrow(),
+                            style: AppTypography.labelSmall.copyWith(
+                              color: lut.secondaryGlow,
+                              letterSpacing: 1.0,
+                            ),
                           ),
-                          _HeroMetaBadge(
-                            icon: Icons.subtitles_rounded,
-                            label: widget.captions.enabled
-                                ? widget.captions.style.label
-                                : 'No Captions',
+                          const SizedBox(height: AppSpacing.x05),
+                          Text(
+                            _heroTitle(),
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: AppTypography.displayMedium,
                           ),
-                          _HeroMetaBadge(
-                            icon: widget.effects.transition.icon,
-                            label: widget.effects.lut.label,
+                          const SizedBox(height: AppSpacing.x1 + 4),
+                          Wrap(
+                            spacing: AppSpacing.x1,
+                            runSpacing: AppSpacing.x1,
+                            children: [
+                              _HeroMetaBadge(
+                                icon: widget.project.mode.icon,
+                                label: _assetCountLabel(),
+                              ),
+                              _HeroMetaBadge(
+                                icon: Icons.subtitles_rounded,
+                                label: widget.project.captions.enabled
+                                    ? widget.project.captions.style.label
+                                    : 'No Captions',
+                              ),
+                              _HeroMetaBadge(
+                                icon: widget.project.effects.transition.icon,
+                                label: widget.project.effects.lut.label,
+                              ),
+                            ],
                           ),
                         ],
                       ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: AppSpacing.x2),
-                Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    GlassPill(
-                      onTap: widget.onPickSampleTap,
-                      padding: const EdgeInsets.all(AppSpacing.x1 + 2),
-                      child: const Icon(
-                        Icons.upload_rounded,
-                        size: 20,
-                        color: AppColors.textPrimary,
-                      ),
                     ),
-                    const SizedBox(height: AppSpacing.x1),
-                    GlassPill(
-                      onTap: _togglePlay,
-                      padding: const EdgeInsets.all(AppSpacing.x1 + 2),
-                      color: lut.primaryGlow.withValues(alpha: 0.28),
-                      borderColor: lut.primaryGlow.withValues(alpha: 0.55),
-                      child: Icon(
-                        _isPlaying
-                            ? Icons.pause_rounded
-                            : Icons.play_arrow_rounded,
-                        size: 20,
-                        color: Colors.white,
-                      ),
+                    const SizedBox(width: AppSpacing.x2),
+                    Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (widget.project.mode != CreationMode.promptOnly) ...[
+                          GlassPill(
+                            onTap: widget.onQuickUploadTap,
+                            padding: EdgeInsets.zero,
+                            child: const SizedBox(
+                              width: 40,
+                              height: 40,
+                              child: Icon(
+                                Icons.upload_rounded,
+                                size: 20,
+                                color: AppColors.textPrimary,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: AppSpacing.x1),
+                        ],
+                        GlassPill(
+                          onTap: _togglePlay,
+                          padding: EdgeInsets.zero,
+                          color: lut.primaryGlow.withValues(alpha: 0.30),
+                          borderColor: lut.primaryGlow.withValues(alpha: 0.55),
+                          child: SizedBox(
+                            width: 40,
+                            height: 40,
+                            child: Icon(
+                              _isPlaying
+                                  ? Icons.pause_rounded
+                                  : Icons.play_arrow_rounded,
+                              size: 20,
+                              color: Colors.white,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                   ],
                 ),
@@ -440,7 +518,7 @@ class _LiveCaptionOverlay extends StatelessWidget {
       CaptionPosition.bottom => Alignment.bottomCenter,
     };
 
-    final fontSize = (18.0 * config.fontScale).clamp(13.0, 28.0);
+    final fontSize = (16.0 * config.fontScale).clamp(12.0, 22.0);
 
     Widget captionContent;
     if (config.style == CaptionStyle.typewriter) {
@@ -448,13 +526,18 @@ class _LiveCaptionOverlay extends StatelessWidget {
       captionContent = Text(
         '${shown}_',
         textAlign: TextAlign.center,
+        maxLines: 2,
+        overflow: TextOverflow.ellipsis,
         style: TextStyle(
           fontSize: fontSize,
           fontWeight: FontWeight.w700,
-          letterSpacing: 0.4,
+          letterSpacing: 0.3,
           color: AppColors.textPrimary,
           shadows: [
-            Shadow(color: config.highlightColor.withValues(alpha: 0.6), blurRadius: 12),
+            Shadow(
+              color: config.highlightColor.withValues(alpha: 0.6),
+              blurRadius: 12,
+            ),
           ],
         ),
       );
@@ -491,7 +574,7 @@ class _LiveCaptionOverlay extends StatelessWidget {
     final isImpact = config.style == CaptionStyle.hormoziBold;
     final isPop = config.style == CaptionStyle.kineticPop;
 
-    final scale = highlight && (isPop || isImpact) ? 1.12 : 1.0;
+    final scale = highlight && (isPop || isImpact) ? 1.1 : 1.0;
 
     return AnimatedScale(
       scale: scale,
@@ -543,7 +626,6 @@ class _HeroMotionPainter extends CustomPainter {
     required this.primary,
     required this.secondary,
     required this.accent,
-    required this.transition,
     required this.beatShake,
   });
 
@@ -551,7 +633,6 @@ class _HeroMotionPainter extends CustomPainter {
   final Color primary;
   final Color secondary;
   final Color accent;
-  final TransitionPreset transition;
   final bool beatShake;
 
   @override
@@ -559,9 +640,10 @@ class _HeroMotionPainter extends CustomPainter {
     final w = size.width;
     final h = size.height;
     final phase = progress * math.pi * 2;
-    final pulse = beatShake ? math.pow((math.sin(phase * 2) + 1) / 2, 4).toDouble() : 0.0;
+    final pulse = beatShake
+        ? math.pow((math.sin(phase * 2) + 1) / 2, 4).toDouble()
+        : 0.0;
 
-    // Base rich gradient canvas
     canvas.drawRect(
       Offset.zero & size,
       Paint()
@@ -576,7 +658,6 @@ class _HeroMotionPainter extends CustomPainter {
         ).createShader(Offset.zero & size),
     );
 
-    // Subtle diagonal light beams simulating cinematic studio lighting
     final beamPaint = Paint()
       ..shader = LinearGradient(
         begin: Alignment.topCenter,
@@ -596,10 +677,10 @@ class _HeroMotionPainter extends CustomPainter {
       ..close();
     canvas.drawPath(beamPath, beamPaint);
 
-    // Ambient geometric glass rings inspired by HyperFrames keyframes
-    final center = Offset(w * 0.5, h * 0.44);
+    final center = Offset(w * 0.5, h * 0.40);
     for (var i = 0; i < 3; i++) {
-      final radius = (w * (0.20 + i * 0.14)) * (1 + 0.04 * math.sin(phase + i) + pulse * 0.03);
+      final radius = (w * (0.18 + i * 0.13)) *
+          (1 + 0.04 * math.sin(phase + i) + pulse * 0.03);
       final ringPaint = Paint()
         ..style = PaintingStyle.stroke
         ..strokeWidth = 1.2
@@ -608,7 +689,6 @@ class _HeroMotionPainter extends CustomPainter {
       canvas.drawCircle(center, radius, ringPaint);
     }
 
-    // Subtle horizon glow
     final orbRect = Rect.fromCircle(
       center: Offset(w * (0.68 + 0.1 * math.cos(phase)), h * 0.26),
       radius: w * 0.42,
