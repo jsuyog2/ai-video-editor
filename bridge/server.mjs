@@ -17,7 +17,8 @@ const jobs = new Map();
 
 function hasCmd(cmd) {
   try {
-    execSync(`command -v ${cmd}`, { stdio: 'ignore' });
+    const check = process.platform === 'win32' ? `where ${cmd}` : `command -v ${cmd}`;
+    execSync(check, { stdio: 'ignore' });
     return true;
   } catch {
     return false;
@@ -379,7 +380,7 @@ async function processJob(jobId, jobDir, payload, savedFiles) {
       if (assPath) {
         await runFfmpeg([
           '-i', rawVideoPath,
-          '-vf', `ass=${assPath.replace(/:/g, '\\:')}`,
+          '-vf', 'ass=captions.ass',
           '-c:v', 'libx264',
           '-preset', 'veryfast',
           '-pix_fmt', 'yuv420p',
